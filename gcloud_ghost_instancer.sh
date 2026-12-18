@@ -18,7 +18,7 @@ initial_prompt() {
   color_text green "\nDo you want to proceed? (Y/n): "
   read -r setup_instance
 
-  if [ "$setup_instance" != "y" ]; then
+  if [[ "$setup_instance" == "n" || "$setup_instance" == "N" ]]; then
     echo "No worries. Have a great day!"
     exit 0
   fi
@@ -30,8 +30,8 @@ check_gcloud_install() {
   if ! command -v gcloud &> /dev/null; then
     color_text green "gcloud SDK is required to proceed and could not be found.\nLearn more: https://cloud.google.com/sdk/docs\n\nDo you want to proceed with automatically downloading gcloud SDK and adding a shell alias? (Y/n): "
     read -r install_gcloud
-    case "${install_gcloud,,}" in  # Converts to lowercase for matching
-      y|yes|"")
+    case "$install_gcloud" in  # Match y/Y/yes/Yes/empty
+      y|Y|yes|Yes|YES|"")
         echo "\nInstalling gcloud..."
         curl https://sdk.cloud.google.com | bash -s -- --disable-prompts
         export PATH=$PATH:$HOME/google-cloud-sdk/bin
@@ -121,7 +121,7 @@ prompt_for_zone() {
   case "$choice" in
     1) ZONE="us-west1-a" ;;
     2) ZONE="us-central1-a" ;;
-    3) ZONE="us-east1-a" ;;
+    3) ZONE="us-east1-b" ;;
     *) echo "\nInvalid choice. Exiting."; exit 1 ;;
   esac
   color_text yellow "\nZone set to $ZONE. Continuing...\n"
@@ -192,8 +192,8 @@ setup_mailgun() {
   color_text green "Do you want to setup Ghost to send emails using Mailgun? (Y/n): "
   read -p "" setup_choice
 
-  case "${setup_choice,,}" in
-    n|no)
+  case "$setup_choice" in
+    n|N|no|No|NO)
       return
       ;;
   esac
@@ -201,8 +201,8 @@ setup_mailgun() {
   color_text green "Have you already set up your mailgun.com account? (Y/n):\n"
   read -p "" account_choice
 
-  case "${account_choice,,}" in
-    n|no)
+  case "$account_choice" in
+    n|N|no|No|NO)
       return
       ;;
   esac
@@ -211,8 +211,8 @@ setup_mailgun() {
     color_text green "Enter your mailgun username:\n"
     read -p "" mailgun_username
     read -p "You entered: $mailgun_username. Is this correct? (Y/n): " username_confirm
-    case "${username_confirm,,}" in
-      y|yes|"")
+    case "$username_confirm" in
+      y|Y|yes|Yes|YES|"")
         break
         ;;
     esac
@@ -222,8 +222,8 @@ setup_mailgun() {
     color_text green "Enter your mailgun password:\n"
     read -p "" mailgun_password
     read -p "You entered: $mailgun_password. Is this correct? (Y/n): " password_confirm
-    case "${password_confirm,,}" in
-      y|yes|"")
+    case "$password_confirm" in
+      y|Y|yes|Yes|YES|"")
         break
         ;;
     esac
@@ -256,13 +256,13 @@ name_instance() {
     printf "\nThis script will create a VM named 'ghost.' You have the option to add a custom prefix (e.g., 'daniel-ghost').\n"
     read -r -p "$(color_text green "\nDo you want to add a custom prefix to your VM? (Y/n):") " CUSTOMIZE
 
-    case "${CUSTOMIZE,,}" in  # Convert to lowercase
-      y|yes|"")
+    case "$CUSTOMIZE" in  # Match y/Y/n/N
+      y|Y|yes|Yes|YES|"")
         # Prompts for a custom VM name prefix if customization is desired.
         printf "\nNote: Please use only lowercase letters, numbers, and dashes. Your prefix will be followed by a dash and then 'ghost'.\n"
         read -r -p "$(color_text green "\nEnter the custom prefix for your VM (e.g., 'yourprefix-ghost'):") " CUSTOM_NAME
         ;;
-      n|no)
+      n|N|no|No|NO)
         # Uses the default 'ghost' if no customization is desired.
         CUSTOM_NAME=""
         ;;
@@ -290,11 +290,11 @@ name_instance() {
     if [[ "$ORIGINAL_NAME" != "$CUSTOM_NAME" && -n "$ORIGINAL_NAME" ]]; then
       color_text green "\nName adjusted to '$INSTANCE_NAME' due to GCP rules. Is this OK?"
       read -r -p "$(color_text green "(Y/n):") " CONFIRM
-      case "${CONFIRM,,}" in
-        y|yes)
+      case "$CONFIRM" in
+        y|Y|yes|Yes|YES)
           # Proceed with the current name since user confirmed
           ;;
-        n|no)
+        n|N|no|No|NO)
           continue  # prompt again for name if not confirmed
           ;;
         *)
