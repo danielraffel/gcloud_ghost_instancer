@@ -242,6 +242,25 @@ EOF
     sudo systemctl disable snapd.service  
 }
 
+configure_p384_certificate() {
+    # Ghost CLI provisions the initial certificate and Certbot renewal timer.
+    # Keep the lineage, but make its key type and curve explicit for future renewals.
+    cd /var/www/ghost
+    local ghost_url domain
+    ghost_url=$(ghost config get url --silent | tail -n 1)
+    domain=${ghost_url#http://}
+    domain=${domain#https://}
+    domain=${domain%%/*}
+
+    sudo certbot renew --cert-name "$domain" --force-renewal \
+        --key-type ecdsa --elliptic-curve secp384r1
+
+    printf '%s\n' 'ssl_ecdh_curve secp384r1;' |
+        sudo tee /etc/nginx/conf.d/ssl-p384.conf >/dev/null
+    sudo nginx -t
+    sudo systemctl reload nginx
+}
+
 # set_up_cloudflare() {
 #     # Remove the http:// or https:// prefix from the URL
 #     URL_MINUS_PREFIX=$(echo "$url" | sed -e 's%^http[s]*://%%')
@@ -295,6 +314,7 @@ enable_ghost_auto_start() {
 main() {
     install_ghost_dependencies
     set_up_ghost
+    configure_p384_certificate
     # set_up_cloudflare
     enable_ghost_auto_start
 }
