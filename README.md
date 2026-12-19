@@ -17,7 +17,6 @@ At time of writing an E2-Micro instance has up to 1GB RAM, 30GB storage, 1TB mon
 * macOS with git (install by running `xcode-select --install` in the terminal)
 * (Optional) A Mailgun.com account for email configuration (username and password will be required)
 * A domain already registered and hosted (required for SSL setup)
-* Ghost v6 support: the installer sets up Node 24 automatically and verifies local HTTPS with TLS 1.2 and TLS 1.3
 
 **Pre-requisites**
 
@@ -43,6 +42,12 @@ Follow the on-screen instructions for customization. If this is your initial use
 [File issues](https://github.com/danielraffel/gcloud_ghost_instancer/issues/new) to report problems.
 
 **Security & Secrets**
+
+* Provisions Ubuntu 22.04 LTS and installs Node 24 LTS through NodeSource.
+* Ghost CLI provisions HTTPS and manages certificate renewal on fresh installs.
+* Nginx enables TLS 1.2 and TLS 1.3. TLS 1.2 uses ECDHE with AES-GCM or ChaCha20-Poly1305.
+* HTTPS responses send a one-year HSTS policy for the configured hostname. The default policy covers the configured hostname only.
+* Setup checks the homepage and Ghost Admin over both TLS versions, including the certificate and HSTS header. It restores the previous Nginx configuration if those checks fail.
 
 * Generates local SSH keys stored at `$HOME/.ssh/` for
    * **root** `root_key-YOUR.INSTANCE.NAME-ghost`
