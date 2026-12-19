@@ -254,14 +254,15 @@ EOF
 }
 
 configure_ghost_tls() {
-    local ghost_url domain snippet backup ciphers
-    ghost_url=$(cd /var/www/ghost && ghost config get url --silent) || return 1
-    domain=${ghost_url#https://}
-    domain=${domain%%/*}
-    if [[ "$ghost_url" != https://* ]] || [ -z "$domain" ]; then
-        printf 'Expected a configured HTTPS Ghost URL.\n' >&2
+    local domain snippet backup ciphers
+    domain=$(node -e '
+        const url = new URL(require("/var/www/ghost/config.production.json").url);
+        if (url.protocol !== "https:" || url.port) process.exit(1);
+        process.stdout.write(url.hostname);
+    ') || {
+        printf 'Expected a configured HTTPS Ghost URL on port 443.\n' >&2
         return 1
-    fi
+    }
 
     # Fresh Ghost CLI installs use acme.sh. Keep its renewal job and certificate.
     # Preserve the P-384 policy if this host already has a Certbot lineage.
