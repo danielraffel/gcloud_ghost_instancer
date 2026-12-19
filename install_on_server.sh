@@ -254,7 +254,7 @@ EOF
 }
 
 configure_ghost_tls() {
-    local domain snippet backup ciphers
+    local domain snippet site backup ciphers
     domain=$(node -e '
         const url = new URL(require("/var/www/ghost/config.production.json").url);
         if (url.protocol !== "https:" || url.port) process.exit(1);
@@ -273,34 +273,64 @@ configure_ghost_tls() {
     fi
 
     snippet=/etc/nginx/snippets/ssl-params.conf
+    site="/etc/nginx/sites-available/$domain-ssl.conf"
     ciphers=ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384
     sudo grep -Eq '^[[:space:]]*ssl_protocols[[:space:]]' "$snippet" &&
         sudo grep -Eq '^[[:space:]]*ssl_ciphers[[:space:]]' "$snippet" || return 1
-    backup=$(mktemp) || return 1
-    if ! sudo cat "$snippet" > "$backup"; then
-        rm -f "$backup"
+    backup=$(mktemp -d) || return 1
+    if ! sudo cat "$snippet" > "$backup/ssl-params.conf" ||
+        ! sudo cat "$site" > "$backup/site.conf"; then
+        rm -f "$backup/ssl-params.conf" "$backup/site.conf"
+        rmdir "$backup"
         return 1
     fi
 
-    if sudo sed -i \
+    # A location with its own add_header directives does not inherit the
+    # server's headers on Ubuntu 22.04. Ghost CLI adds nosniff in those locations.
+    if sudo sed -E -i \
         -e 's/^[[:space:]]*ssl_protocols[[:space:]].*/ssl_protocols TLSv1.2 TLSv1.3;/' \
-        -e "s/^[[:space:]]*ssl_ciphers[[:space:]].*/ssl_ciphers $ciphers;/" "$snippet" &&
+        -e "s/^[[:space:]]*ssl_ciphers[[:space:]].*/ssl_ciphers $ciphers;/" \
+        -e '1i\
+add_header Strict-Transport-Security "max-age=31536000" always;
+' \
+        -e '/^[[:space:]]*add_header[[:space:]]+Strict-Transport-Security[[:space:]]/d' "$snippet" &&
+        sudo sed -E -i \
+        -e '/^[[:space:]]*add_header[[:space:]]+Strict-Transport-Security[[:space:]]/d' \
+        -e '/^[[:space:]]*add_header[[:space:]]+X-Content-Type-Options[[:space:]]/a\
+        add_header Strict-Transport-Security "max-age=31536000" always;
+' "$site" &&
         sudo nginx -t && sudo systemctl reload nginx &&
-        curl --fail --silent --show-error --max-time 15 --output /dev/null \
-            --resolve "$domain:443:127.0.0.1" --tlsv1.2 --tls-max 1.2 "https://$domain/ghost/" &&
-        curl --fail --silent --show-error --max-time 15 --output /dev/null \
-            --resolve "$domain:443:127.0.0.1" --tlsv1.3 --tls-max 1.3 "https://$domain/ghost/"; then
-        rm -f "$backup"
+        verify_ghost_https "$domain"; then
+        rm -f "$backup/ssl-params.conf" "$backup/site.conf"
+        rmdir "$backup"
         return 0
     fi
 
-    if sudo install -m 0644 "$backup" "$snippet" &&
+    if sudo install -m 0644 "$backup/ssl-params.conf" "$snippet" &&
+        sudo install -m 0644 "$backup/site.conf" "$site" &&
         sudo nginx -t && sudo systemctl reload nginx; then
-        rm -f "$backup"
+        rm -f "$backup/ssl-params.conf" "$backup/site.conf"
+        rmdir "$backup"
     else
-        printf 'Nginx rollback failed. Original SSL snippet saved at %s\n' "$backup" >&2
+        printf 'Nginx rollback failed. Original files saved in %s\n' "$backup" >&2
     fi
     return 1
+}
+
+verify_ghost_https() {
+    local domain=$1 version endpoint headers
+    for version in 1.2 1.3; do
+        for endpoint in / /ghost/; do
+            headers=$(curl --fail --silent --show-error --max-time 15 --output /dev/null \
+                --dump-header - --resolve "$domain:443:127.0.0.1" \
+                --tlsv"$version" --tls-max "$version" "https://$domain$endpoint") || return 1
+            if ! printf '%s\n' "$headers" | tr -d '\r' |
+                grep -iqx 'strict-transport-security: max-age=31536000'; then
+                printf 'Expected a one-year HSTS header on %s over TLS %s.\n' "$endpoint" "$version" >&2
+                return 1
+            fi
+        done
+    done
 }
 
 # set_up_cloudflare() {
