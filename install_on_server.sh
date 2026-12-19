@@ -1,5 +1,28 @@
 #!/bin/bash
 
+install_ghost_node() {
+    local node_major=24 node_minimum=24.24.0 node_version
+    sudo apt install -y ca-certificates curl gnupg || return 1
+    sudo install -d -m 0755 /etc/apt/keyrings || return 1
+    (
+        set -o pipefail
+        curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key |
+            sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg
+    ) || return 1
+    printf '%s\n' "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${node_major}.x nodistro main" |
+        sudo tee /etc/apt/sources.list.d/nodesource.list >/dev/null || return 1
+    sudo apt update && sudo apt install -y nodejs || return 1
+    hash -r
+    node_version=$(node -p 'process.versions.node') || return 1
+    if [ "$(command -v node)" != /usr/bin/node ] ||
+        [ "${node_version%%.*}" != "$node_major" ] ||
+        ! dpkg --compare-versions "$node_version" ge "$node_minimum"; then
+        printf 'Ghost requires the NodeSource Node %s runtime, at least %s. Found %s at %s.\n' \
+            "$node_major" "$node_minimum" "$node_version" "$(command -v node)" >&2
+        return 1
+    fi
+}
+
 install_ghost_dependencies() {
     # Update Linux
     sudo apt update && sudo apt -y upgrade
@@ -7,19 +30,7 @@ install_ghost_dependencies() {
     # Install Nginx and open the firewall
     sudo apt install -y nginx && sudo ufw allow 'Nginx Full'
 
-    # Install NodeJS
-    sudo apt update
-    sudo apt install -y ca-certificates curl gnupg
-    sudo mkdir -p /etc/apt/keyrings
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-    NODE_MAJOR=22
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
-    sudo apt update
-    sudo apt install nodejs -y
-    sudo npm install -g npm@latest
-    # Ensure Node 22 is active for Ghost v6 installs
-    sudo npm install -g n
-    sudo n 22
+    install_ghost_node || return 1
 
     # Install MySQL
     sudo apt install -y mysql-server
@@ -193,7 +204,7 @@ install_ghost_dependencies() {
 
 set_up_ghost() {
     # Install Ghost CLI
-    sudo npm install ghost-cli@latest -g
+    sudo npm install ghost-cli@latest -g || return 1
     # sudo npm install ghost-cli@latest -g >> debug.log 2>&1
 
     #Make a new directory called ghost, set its permissions, then navigate to it:
@@ -212,7 +223,7 @@ set_up_ghost() {
     ghost_install_setup_parameters=$(gcloud secrets versions access latest --secret="ghost_install_setup_parameters-$INSTANCE_NAME")
 
     # Run ghost install with the fetched parameters
-    ghost install $ghost_install_setup_parameters --setup-mysql --setup-nginx --setup-ssl --setup-systemd --db mysql --dbhost localhost --dbuser root --dbpass $mysql_password --dbname ghost_prod --process systemd --enable --log file --no-stack --port 2368 --ip 127.0.0.1
+    ghost install $ghost_install_setup_parameters --setup-mysql --setup-nginx --setup-ssl --setup-systemd --db mysql --dbhost localhost --dbuser root --dbpass $mysql_password --dbname ghost_prod --process systemd --enable --log file --no-stack --port 2368 --ip 127.0.0.1 || return 1
 
     # For reasons I do not understand MySQL might error so this will try to address the issue™
     # Create a new temporary SQL file
@@ -242,23 +253,54 @@ EOF
     sudo systemctl disable snapd.service  
 }
 
-configure_p384_certificate() {
-    # Ghost CLI provisions the initial certificate and Certbot renewal timer.
-    # Keep the lineage, but make its key type and curve explicit for future renewals.
-    cd /var/www/ghost
-    local ghost_url domain
-    ghost_url=$(ghost config get url --silent | tail -n 1)
-    domain=${ghost_url#http://}
-    domain=${domain#https://}
-    domain=${domain%%/*}
+configure_ghost_tls() {
+    local domain snippet backup ciphers
+    domain=$(node -e '
+        const url = new URL(require("/var/www/ghost/config.production.json").url);
+        if (url.protocol !== "https:" || url.port) process.exit(1);
+        process.stdout.write(url.hostname);
+    ') || {
+        printf 'Expected a configured HTTPS Ghost URL on port 443.\n' >&2
+        return 1
+    }
 
-    sudo certbot renew --cert-name "$domain" --force-renewal \
-        --key-type ecdsa --elliptic-curve secp384r1
+    # Fresh Ghost CLI installs use acme.sh. Keep its renewal job and certificate.
+    # Preserve the P-384 policy if this host already has a Certbot lineage.
+    if sudo test -f "/etc/letsencrypt/renewal/$domain.conf" &&
+        ! sudo grep -Eq '^elliptic_curve[[:space:]]*=[[:space:]]*secp384r1$' "/etc/letsencrypt/renewal/$domain.conf"; then
+        sudo certbot renew --cert-name "$domain" --force-renewal \
+            --key-type ecdsa --elliptic-curve secp384r1 || return 1
+    fi
 
-    printf '%s\n' 'ssl_ecdh_curve secp384r1;' |
-        sudo tee /etc/nginx/conf.d/ssl-p384.conf >/dev/null
-    sudo nginx -t
-    sudo systemctl reload nginx
+    snippet=/etc/nginx/snippets/ssl-params.conf
+    ciphers=ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384
+    sudo grep -Eq '^[[:space:]]*ssl_protocols[[:space:]]' "$snippet" &&
+        sudo grep -Eq '^[[:space:]]*ssl_ciphers[[:space:]]' "$snippet" || return 1
+    backup=$(mktemp) || return 1
+    if ! sudo cat "$snippet" > "$backup"; then
+        rm -f "$backup"
+        return 1
+    fi
+
+    if sudo sed -i \
+        -e 's/^[[:space:]]*ssl_protocols[[:space:]].*/ssl_protocols TLSv1.2 TLSv1.3;/' \
+        -e "s/^[[:space:]]*ssl_ciphers[[:space:]].*/ssl_ciphers $ciphers;/" "$snippet" &&
+        sudo nginx -t && sudo systemctl reload nginx &&
+        curl --fail --silent --show-error --max-time 15 --output /dev/null \
+            --resolve "$domain:443:127.0.0.1" --tlsv1.2 --tls-max 1.2 "https://$domain/ghost/" &&
+        curl --fail --silent --show-error --max-time 15 --output /dev/null \
+            --resolve "$domain:443:127.0.0.1" --tlsv1.3 --tls-max 1.3 "https://$domain/ghost/"; then
+        rm -f "$backup"
+        return 0
+    fi
+
+    if sudo install -m 0644 "$backup" "$snippet" &&
+        sudo nginx -t && sudo systemctl reload nginx; then
+        rm -f "$backup"
+    else
+        printf 'Nginx rollback failed. Original SSL snippet saved at %s\n' "$backup" >&2
+    fi
+    return 1
 }
 
 # set_up_cloudflare() {
@@ -312,9 +354,9 @@ enable_ghost_auto_start() {
 }
 
 main() {
-    install_ghost_dependencies
-    set_up_ghost
-    configure_p384_certificate
+    install_ghost_dependencies || return 1
+    set_up_ghost || return 1
+    configure_ghost_tls || return 1
     # set_up_cloudflare
     enable_ghost_auto_start
 }

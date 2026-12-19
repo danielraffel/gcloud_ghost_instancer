@@ -496,7 +496,7 @@ mkdir -p /tmp/ghost_install
 cd /tmp/ghost_install
 curl -O https://raw.githubusercontent.com/danielraffel/gcloud_ghost_instancer/main/install_on_server.sh
 chmod +x install_on_server.sh
-INSTANCE_NAME="$INSTANCE_NAME" bash -x ./install_on_server.sh
+INSTANCE_NAME="$INSTANCE_NAME" bash ./install_on_server.sh
 ENDSSH
 
       SSH_EXIT_CODE=$?
